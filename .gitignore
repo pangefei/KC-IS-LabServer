@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*.local.json
+*.sqlite*
+private/
+.env*
+*.pem
+*.key
+*.pub
+ssh_config
+*known_hosts*
+*.pid
+*.log
+*.zip
+labserver.service
+authorize-campus.txt

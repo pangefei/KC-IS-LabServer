@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 570 345" fill="none">
+<defs>
+ <linearGradient id="a" x2="1" y2=".3"><stop stop-color="#347f7a"/><stop offset="1" stop-color="#1b4d53"/></linearGradient>
+ <linearGradient id="b" x2="1" y2=".7"><stop stop-color="#538d89"/><stop offset="1" stop-color="#245560"/></linearGradient>
+ <pattern id="p" width="36" height="18" patternUnits="userSpaceOnUse"><path d="m0 9 18-9 18 9-18 9Z" stroke="#43887f" opacity=".33" stroke-width=".65"/></pattern>
+ <radialGradient id="v"><stop stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/></radialGradient>
+ <mask id="m"><ellipse fill="url(#v)" cx="285" cy="179" rx="290" ry="165"/></mask>
+ <g id="unit" stroke-linejoin="round" stroke="#6bcdc0" stroke-width="1.2">
+  <path d="m0 0 100 49 100-49L100-49Z" fill="url(#b)"/>
+  <path d="m0 0 100 49v28L0 28Z" fill="url(#a)"/>
+  <path d="m100 49 100-49v28L100 77Z" fill="#143f47"/>
+  <path d="m119 50 70-34" stroke="#66eec9" stroke-width="2.5" stroke-dasharray="1.5 4"/>
+  <path d="m12 20 49 24" stroke="#143c41" stroke-width="6" stroke-linecap="round"/>
+  <path d="m13 20 29 14" stroke="#75d4c0" stroke-width="1.2"/>
+  <path d="m73 49 13 6" stroke="#65ffcf" stroke-width="4" stroke-dasharray="2 4"/>
+ </g>
+</defs>
+<path fill="url(#p)" mask="url(#m)" d="M0 0h570v345H0z"/>
+<g stroke="#48958a" stroke-width="1.1">
+ <path d="m32 178 66-33 171 84 186-92 73 36M138 287l84-42m167 27-50-25 126-62 34 17m-430 9 97 49m-21-135-76-37m353 28 44-22"/>
+ <path d="m79 220 105-52m320 28-74 36 5 2-48 24M146 252l28 14 119-59" stroke="#59f5ca" stroke-dasharray="4 5"/>
+</g>
+<g fill="#63eac6"><circle cx="69" cy="88" r="4"/><circle cx="32" cy="178" r="3"/><circle cx="465" cy="94" r="4"/><circle cx="528" cy="173" r="3"/><circle cx="138" cy="287" r="3.5"/><circle cx="388" cy="272" r="4"/><circle cx="79" cy="220" r="3"/></g>
+<g transform="translate(83 112) scale(.64)" opacity=".85"><use href="#unit" y="40"/><use href="#unit"/></g>
+<g transform="translate(363 107) scale(.64)" opacity=".85"><use href="#unit" y="40"/><use href="#unit"/></g>
+<g transform="translate(177 118) scale(1.08)"><use href="#unit" y="83"/><use href="#unit" y="42"/><use href="#unit"/>
+<path d="m55 0 45 22 45-22-45-22Z" fill="#64eec6" stroke="#a0ffde"/><path d="m68 0 32 15 32-15-32-15Z" fill="#1e5654"/><path d="m82 0 18 9 18-9-18-9Z" fill="#73f5cd"/></g>
+</svg>

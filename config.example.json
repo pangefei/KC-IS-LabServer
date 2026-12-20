@@ -1,0 +1,11 @@
+{
+  "hosts": [
+    {"id": 2, "name": "二号机", "alias": "local", "mounts": ["/"]},
+    {"id": 3, "name": "三号机", "alias": "lab3", "mounts": ["/"]},
+    {"id": 4, "name": "四号机", "alias": "lab4", "mounts": ["/"]}
+  ],
+  "users": {
+    "admin": {"role": "admin", "label": "实验室管理", "bindings": {}},
+    "member": {"role": "member", "label": "实验室成员", "bindings": {}}
+  }
+}
