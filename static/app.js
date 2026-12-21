@@ -30,7 +30,13 @@ const icons = {
 };
 const icon = (name, size=18) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`;
 const brand = '<div class="brand"><img src="/mark.svg" width="34" height="34" alt="">LabServer</div>';
-const pages = {overview:["资源总览","grid"], files:["我的文件","folder"], manage:["主机管理","tune"]};
+icons.people='<circle cx="9" cy="7" r="3.5"/><path d="M2 20v-1a7 6 0 0 1 14 0v1M16 4a3.5 3.5 0 0 1 0 7m2 3q4 1 4 6"/>';
+icons.key='<circle cx="8" cy="15" r="5"/><path d="m12 12 9-9m-5 5 3 3m-1-5 3 3"/>';
+icons.add='<path d="M12 5v14M5 12h14"/>';
+icons.close='<path d="m6 6 12 12M6 18 18 6"/>';
+icons.copy='<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V3H3v12h2"/>';
+const pages = {overview:["资源总览","grid"], files:["我的文件","folder"], manage:["主机管理","tune"], users:["用户管理","people"]};
+const canVisit = key => ["overview","files"].includes(key) || user.role==="admin";
 const fmt = (n,d=1) => Number.isFinite(n) ? Number(n.toFixed(d)).toString() : "—";
 const pct = n => Number.isFinite(n) ? fmt(n,0)+"%" : "—";
 const gib = n => Number.isFinite(n) ? (n/1024).toFixed(2) : "—";
@@ -46,7 +52,6 @@ function toast(message) {
   clearTimeout(notifyTimer); notifyTimer=setTimeout(()=>t.hidden=true,3500);
 }
 async function api(route,data) {
-  if (location.protocol==="file:") return offlineApi(route,data);
   const requestGeneration=generation;
   const response=await fetch("/api/"+route,data===undefined ? {} : {
     method:"POST", headers:{"Content-Type":"application/json","X-LabServer":"1"},body:JSON.stringify(data)
@@ -60,6 +65,7 @@ async function api(route,data) {
 }
 function loginScreen() {
   clearTimeout(timer); generation++; fetchSeq++; fileSeq++;
+  userUI.clear();
   user=null; listing=null; hosts=[]; page="overview"; selected=2; minimum=0; showHidden=false; layout="grid";
   root.innerHTML=`<main class="login">
     <section class="welcome">${brand}<div><p class="kicker">LABSERVER / GPU CLUSTER</p>
@@ -71,6 +77,7 @@ function loginScreen() {
       <label>平台账号<span class="field">${icon("person")}<input name="name" required autocomplete="username" placeholder="输入平台账号"></span></label>
       <label>登录密码<span class="field">${icon("lock")}<input name="password" type="password" required autocomplete="current-password" placeholder="输入平台密码"></span></label>
       <div id="login-error" role="alert"></div><button class="primary" type="submit">登录 ${icon("right")}</button>
+      <button type="button" class="setup-link" data-setup>首次登录或重置密码？使用设置码</button>
       ${demo?'<div class="demo-login"><button type="button" data-demo="member">体验成员视图</button><button type="button" data-demo="admin">体验管理视图</button></div>':""}
     </form></section></main>`;
   $("#login").onsubmit=async e=>{
@@ -82,15 +89,16 @@ function loginScreen() {
   };
 }
 function shell(){
-  const nav=Object.entries(pages).filter(([k])=>k!=="manage" || user.role==="admin");
+  const nav=Object.entries(pages).filter(([k])=>canVisit(k));
   root.innerHTML=`<aside>${brand}<div class="side-label">工作空间</div><nav>${nav.map(([k,[label,i]])=>
     `<button data-nav="${k}">${icon(i,20)}${label}</button>`).join("")}</nav>
     <div class="side-bottom">
       <img class="side-art" src="/cluster.svg" alt="">
       <div class="network ${demo?"mock":""}"><i></i>${demo?"演示 · 模拟数据":"校园网直连"}</div>
     </div>
-    <div class="profile"><span class="avatar">${esc(user.label.slice(0,1))}</span>
+    <div class="profile"><span class="avatar">${esc([...user.label][0])}</span>
       <div><strong>${esc(user.label)}</strong><small>${user.role==="admin"?"管理员":"普通成员"}</small></div>
+      <button class="exit" data-password title="修改我的密码" aria-label="修改我的密码">${icon("key",18)}</button>
       <button class="exit" data-logout title="退出登录" aria-label="退出登录">${icon("logOut",19)}</button></div>
     </aside><main class="workspace"><div class="frame">
       ${demo?`<div class="demo-banner">模拟数据 · 不连接真实服务器<button data-switch>切换为${user.role==="admin"?"成员":"管理员"}视图 ${icon("right",15)}</button></div>`:""}
@@ -101,20 +109,23 @@ function shell(){
   navigate("overview"); refresh();
 }
 function navigate(next){
-  if (next==="manage" && user.role!=="admin") return;
+  if (!canVisit(next)) return;
+  const previous=page;
   page=next; fileSeq++; listing=null;
   document.querySelectorAll("[data-nav]").forEach(b=>b.classList.toggle("selected",b.dataset.nav===page));
   $("#heading").textContent=pages[page][0]; document.title=pages[page][0]+" · LabServer";
   window.scrollTo(0,0); render();
+  if(page==="users" || previous==="users") refresh();
 }
 function render(){
+  if(page==="users") return userUI.page();
   if (!hosts.length) { $("#content").innerHTML='<div class="panel empty">正在读取服务器状态…</div>'; return; }
   if(page==="files") return filesPage();
   if(page==="manage") return manage();
   overview();
 }
 async function refresh(manual=false){
-  clearTimeout(timer);
+  clearTimeout(timer); timer=null;
   if (!user) return;
   const seq=++fetchSeq;
   if (document.hidden && !manual) return;
@@ -122,6 +133,12 @@ async function refresh(manual=false){
   btn.disabled=true;
   let delay=interval*1000;
   try{
+    if(page==="users"){
+      $("#sync-text").textContent="仅管理平台账号";
+      $("#alert").textContent="";
+      await userUI.load(manual);
+      return;
+    }
     const result=await api("hosts");
     if(seq!==fetchSeq || !user) return;
     const empty=!hosts.length;
@@ -137,10 +154,10 @@ async function refresh(manual=false){
     if(manual && !pending) toast("已读取最新快照，同一采样周期内复用结果");
   } catch(e) {
     if(seq!==fetchSeq || !user) return;
-    $("#alert").textContent="暂时无法更新，已停止推荐显卡。请检查连接后刷新。";
+    $("#alert").textContent=page==="users"?"无法更新用户列表，请稍后刷新。":"暂时无法更新，已停止推荐显卡。请检查连接后刷新。";
     $("#sync-text").textContent="更新中断";
     hosts=hosts.map(h=>({...h,status:"stale",error:"连接中断"}));
-    if(page!=="files") render();
+    if(page!=="files" && page!=="users") render();
     delay=15000;
   } finally{
     btn.disabled=false;
@@ -260,7 +277,9 @@ function filesPage(){
     <div class="panel explorer"><div id="directory"></div></div>
     <div class="note">${icon("lock",15)}仅列出个人 Linux 账号可访问的目录和文件元数据。当前为只读模式。</div>`;
   if(!user.connected.includes(selected)){
-    $("#directory").innerHTML=`<div class="empty">${icon("lock",32)}<h3>这台主机尚未连接个人账号</h3>仍可查看资源总览。需要浏览文件时，请联系管理员绑定你的 Linux 账号。</div>`;
+    $("#directory").innerHTML=`<div class="empty">${icon("lock",32)}${user.files_locked?
+      "<h3>文件访问待核验</h3>管理员重置密码后，需在可信终端重新核验本人身份。请联系实验室运维人员。":
+      "<h3>这台主机尚未连接个人账号</h3>仍可查看资源总览。需要浏览文件时，请联系管理员绑定你的 Linux 账号。"}</div>`;
     return;
   }
   loadDir("");
@@ -319,13 +338,15 @@ root.addEventListener("click",async e=>{
   if(!button || button.disabled) return;
   const d=button.dataset;
   try{
+    if("setup" in d) return userUI.password(true);
     if(d.demo){
       const form=$("#login");
       form.elements.name.value=d.demo; form.elements.password.value="demo"; form.requestSubmit(); return;
     }
     if(!user) return;
+    if("password" in d) return userUI.password(false);
     if("switch" in d && demo){
-      const name=user.role==="admin"?"member":"admin";
+      const name=user.name==="admin"?"member":"admin";
       const result=await api("login",{name,password:"demo"});
       loginScreen(); user=result.user; shell(); return;
     }

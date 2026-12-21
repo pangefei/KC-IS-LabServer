@@ -1,5 +1,6 @@
 """LabServer 回环开发服务器。"""
 import argparse
+from contextlib import nullcontext
 from http.client import HTTPConnection, HTTPException
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -12,89 +13,106 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-from account import PRIVATE, credentials, digest
+from account import PRIVATE, account_write, password_record
+from users import Accounts, Problem, check_fields, check_password
 import demo
 from files import FileAccessError, list_directory
 from metrics import Monitor
 
 WEB = Path(__file__).parent / "static"
 ASSETS = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css"),
+          "/users.js": ("users.js", "text/javascript"), "/users.css": ("users.css", "text/css"),
           "/app.js": ("app.js", "text/javascript"), "/mark.svg": ("mark.svg", "image/svg+xml"),
           "/cluster.svg": ("cluster.svg", "image/svg+xml")}
 LIFETIME = 8 * 3600
-
-
-class Problem(Exception):
-    def __init__(self, status, text):
-        self.status = status
-        super().__init__(text)
 
 
 class Lab:
     def __init__(self, directory=PRIVATE, simulated=False):
         self.directory = directory
         self.demo = simulated
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.sessions = {}
-        self.auth_lock = threading.Lock()
-        self.failures = []
+        self.failures = {}
         self.maintenance = set()
         self.ssh = directory / "ssh_config"
         if simulated:
-            self.users = demo.USERS
+            self.accounts = Accounts(None, demo.USERS)
             self.monitor = demo.DemoMonitor()
             self.ids = {2, 3, 4}
         else:
             config = json.loads((directory / "labserver.local.json").read_text())
-            self.users = config["users"]
+            self.accounts = Accounts(directory, config["users"])
             self.ids = {h["id"] for h in config["hosts"]}
             self.monitor = Monitor(config["hosts"], self.ssh)
             self.state = directory / "maintenance.local.json"
             if self.state.exists():
                 self.maintenance = set(json.loads(self.state.read_text()))
 
+    def verify(self, name, value, setup=False):
+        now = time.monotonic()
+        bucket = name if isinstance(name, str) and name in self.accounts.names else None
+        recent = [t for t in self.failures.get(bucket, ()) if now - t < 60]
+        if len(recent) >= 10:
+            raise Problem(429, "尝试次数过多，请稍后再试")
+        rec = self.accounts.verify(name, value, setup)
+        if not rec:
+            self.failures[bucket] = recent + [now]
+        return rec
+
     def login(self, name, password):
-        valid = False
-        stamp = None
-        if not (isinstance(name, str) and isinstance(password, str) and len(password) <= 256):
-            raise Problem(400, "请输入账号和密码")
-        with self.auth_lock:
-            now = time.monotonic()
-            self.failures = [t for t in self.failures if now - t < 60]
-            if len(self.failures) >= 10:
-                raise Problem(429, "尝试次数过多，请稍后再试")
-            if self.demo:
-                valid = name in self.users and password == "demo"
-            else:
-                rec = credentials(self.directory, name) if name in self.users else {}
-                stamp = rec.get("salt")
-                value = digest(password, stamp or "00" * 16)
-                valid = secrets.compare_digest(value, rec.get("digest", ""))
-            if not valid:
-                self.failures.append(now)
-                raise Problem(401, "账号或密码不正确，或账号尚未启用")
-        token = secrets.token_urlsafe(32)
         with self.lock:
+            rec = self.verify(name, password)
+            if not rec:
+                raise Problem(401, "账号或密码不正确，或账号尚未启用")
+            token = secrets.token_urlsafe(32)
+            now = time.monotonic()
             self.sessions = {k: v for k, v in self.sessions.items() if v[1] > now}
-            self.sessions[token] = (name, now + LIFETIME, stamp)
+            self.sessions[token] = (name, now + LIFETIME, rec["salt"])
         return token
 
     def user(self, token):
         with self.lock:
             current = self.sessions.get(token)
-        if current:
-            name, expires, stamp = current
-            if expires > time.monotonic() and (self.demo or
-                    stamp == credentials(self.directory, name).get("salt")):
-                return name
+            if current:
+                name, expires, stamp = current
+                rec = self.accounts.read(name)
+                if expires > time.monotonic() and stamp == rec.get("salt") and self.accounts.view(name, rec)["state"] == "active":
+                    return name
+                self.sessions.pop(token, None)
         return None
 
     def who(self, name):
-        if not name:
-            return None
-        u = self.users[name]
-        return dict(name=name, label=u["label"], role=u["role"],
-                    connected=[int(k) for k in u["bindings"]])
+        return self.accounts.view(name) if name else None
+
+    def revoke(self, name):
+        self.sessions = {k: v for k, v in self.sessions.items() if v[0] != name}
+
+    def password(self, name, data, setup=False):
+        check_fields(data, ["name", "code", "password"] if setup else ["current", "password"])
+        password = data["password"]
+        check_password(password)
+        value = data["code" if setup else "current"]
+        rec = self.verify(name, value, setup)
+        if not rec:
+            raise Problem(400, "账号或设置码无效，可能已过期" if setup else "当前密码不正确")
+        if password == value:
+            raise Problem(400, "新密码不能与原密码或设置码相同")
+        rec.update(password_record(password))
+        rec.pop("expires_at", None)
+        self.accounts.write(name, rec)
+        self.revoke(name)
+        return {"ok": True}
+
+    def manage_users(self, actor, action, data):
+        if self.who(actor)["role"] != "admin":
+            raise Problem(403, "需要管理员权限")
+        if not action:
+            return {"users": [self.who(n) for n in sorted(self.accounts.names)]}
+        result, revoke = self.accounts.manage(actor, action, data)
+        if revoke:
+            self.revoke(data["name"])
+        return result
 
     def hosts(self):
         hosts = self.monitor.snapshot()
@@ -103,40 +121,40 @@ class Lab:
                 h["maintenance"] = h["id"] in self.maintenance
         return dict(hosts=hosts, interval=self.monitor.interval, now=int(time.time()))
 
-    def action(self, name, route, data):
+    def target(self, data):
         host = data.get("id")
         if type(host) is not int or host not in self.ids:
             raise Problem(400, "无效的主机编号")
-        user = self.users[name]
-        if route == "/api/maintenance":
-            if user["role"] != "admin":
-                raise Problem(403, "需要管理员权限")
-            if set(data) != {"id", "enabled"} or type(data["enabled"]) is not bool:
-                raise Problem(400, "无效的维护设置")
-            with self.lock:
-                updated = self.maintenance.copy()
-                if data["enabled"]:
-                    updated.add(host)
-                else:
-                    updated.discard(host)
-                if not self.demo:
-                    temp = self.state.with_suffix(".tmp")
-                    temp.write_text(json.dumps(sorted(updated)))
-                    temp.replace(self.state)
-                self.maintenance = updated
-            return {"ok": True}
-        if route == "/api/files":
-            if set(data) != {"id", "path"} or not isinstance(data["path"], str):
-                raise Problem(400, "只支持按主机编号和目录路径查询")
-            if str(host) not in user["bindings"]:
-                raise Problem(403, "此主机未关联你的个人账号")
-            if self.demo:
-                try:
-                    return demo.listing(name, data["path"])
-                except PermissionError:
-                    raise Problem(403, "此目录不在演示范围内") from None
-            return list_directory(user["bindings"][str(host)], self.ssh, data["path"])
-        raise Problem(404, "未知操作")
+        return host
+
+    def mark_maintenance(self, name, data):
+        host = self.target(data)
+        if self.who(name)["role"] != "admin":
+            raise Problem(403, "需要管理员权限")
+        if set(data) != {"id", "enabled"} or type(data["enabled"]) is not bool:
+            raise Problem(400, "无效的维护设置")
+        updated = self.maintenance.copy()
+        if data["enabled"]:
+            updated.add(host)
+        else:
+            updated.discard(host)
+        if not self.demo:
+            temp = self.state.with_suffix(".tmp")
+            temp.write_text(json.dumps(sorted(updated)))
+            temp.replace(self.state)
+        self.maintenance = updated
+        return {"ok": True}
+
+    def file_identity(self, name, data):
+        host = self.target(data)
+        user = self.who(name)
+        if set(data) != {"id", "path"} or not isinstance(data["path"], str):
+            raise Problem(400, "只支持按主机编号和目录路径查询")
+        if user["files_locked"]:
+            raise Problem(403, "密码重置后，需通过可信终端核验身份以恢复文件访问")
+        if host not in user["connected"]:
+            raise Problem(403, "此主机未关联你的个人账号")
+        return self.accounts.bindings(name)[str(host)]
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -205,15 +223,47 @@ class Handler(BaseHTTPRequestHandler):
             with lab.lock:
                 lab.sessions.pop(token, None)
             return self.reply({"ok": True}, cookie="")
-        name = lab.user(token)
-        if not post and route == "/api/session":
-            return self.reply({"user": lab.who(name), "demo": lab.demo})
-        if not name:
-            raise Problem(401, "登录已过期，请重新登录")
+        # 认证、权限检查和账号变更在同一锁内，避免设置码重复消费或并发降级。
+        changing = post and route.startswith(("/api/users/", "/api/password/"))
+        lock = account_write(lab.accounts.directory) if changing else nullcontext()
+        binding = None
+        with lab.lock, lock:
+            name = lab.user(token)
+            if post and route == "/api/password/setup":
+                result = lab.password(data.get("name"), data, setup=True)
+            elif not post and route == "/api/session":
+                result = {"user": lab.who(name), "demo": lab.demo}
+            elif not name:
+                raise Problem(401, "登录已过期，请重新登录")
+            elif post and route == "/api/password/change":
+                result = lab.password(name, data)
+            elif not post and route == "/api/users":
+                result = lab.manage_users(name, "", data)
+            elif post and route.startswith("/api/users/") and route != "/api/users/":
+                result = lab.manage_users(name, route.removeprefix("/api/users/"), data)
+            elif post and route == "/api/maintenance":
+                result = lab.mark_maintenance(name, data)
+            elif post and route == "/api/files":
+                binding = lab.file_identity(name, data)
+                result = None
+            else:
+                result = None
+        if result is not None:
+            return self.reply(result, cookie="" if route == "/api/password/change" else None)
         if not post and route == "/api/hosts":
             return self.reply(lab.hosts())
-        if post:
-            return self.reply(lab.action(name, route, data))
+        if binding is not None:
+            # SFTP 期间不阻塞其他用户。响应前再检查，防止返回已撤销会话的目录。
+            if lab.demo:
+                try:
+                    result = demo.listing(name, data["path"])
+                except PermissionError:
+                    raise Problem(403, "此目录不在演示范围内") from None
+            else:
+                result = list_directory(binding, lab.ssh, data["path"])
+            if lab.user(token) != name:
+                raise Problem(401, "登录已过期，请重新登录")
+            return self.reply(result)
         raise Problem(404, "未找到该资源")
 
     def do_GET(self):

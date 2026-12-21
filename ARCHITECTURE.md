@@ -16,6 +16,12 @@
 
 管理员可设置维护标记，仅影响平台展示与筛选。真实配置、账号绑定和维护状态保存在源码仓库外。[模拟模式](demo.py) 使用独立的账号、指标和目录数据，不连接真实主机。
 
+## 平台用户与文件授权
+
+账号列表、停用和强制退出参考 [Grafana 的服务器用户管理](https://grafana.com/docs/grafana/latest/administration/user-management/server-user-management/)。首次设密流程借鉴 [Keycloak 的临时密码与首次改密](https://www.keycloak.org/docs/latest/server_admin/)。结合 [OWASP 密码重置建议](https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html)，管理员只看到短期一次性设置码。签发后原密码和会话即失效，成员设密后需重新登录。
+
+服务端在同一临界区内核对当前角色与账号状态，消费设置码或完成账号变更。终端与网页共用文件锁和原子替换。每个用户使用独立的私有文件，旧记录无需迁移。新建账号没有文件身份，角色变更不能增加 Linux 文件权限。管理员重置他人密码时暂停该账号已有的文件访问，避免持有设置码的人直接继承文件权限。会话被撤销后，进行中的目录查询也会在返回前重新检查。
+
 ## 开源项目取舍
 
 首版参考以下项目的设计，未引入其源码或部署组件。
