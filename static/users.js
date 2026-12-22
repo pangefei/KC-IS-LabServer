@@ -20,7 +20,7 @@ const userUI=(()=>{
       </div>
       <div id="user-rows" aria-live="polite"><div class="empty">正在读取用户列表…</div></div>
     </section>
-    <p class="note">${icon("lock",15)}新用户默认没有文件访问权限。这里的操作不会创建 Linux 账号或更改 SSH 配置。</p>`;
+    <p class="note">${icon("lock",15)}平台账号与 Linux 账号独立。开通服务器不会自动绑定个人文件，停用平台账号也不会撤销 SSH 登录。</p>`;
     $("#new-user").onclick=()=>edit();
     $("#user-search").oninput=e=>{search=e.target.value.trim().toLowerCase(); draw();};
     $("#user-tabs").onclick=e=>{
@@ -34,6 +34,7 @@ const userUI=(()=>{
       if(!item) return;
       const op=button.dataset.op;
       if(op==="edit") return edit(item);
+      if(op==="provision") return provision(item);
       if(op==="change") return password(false);
       confirmOp(item,op);
     };
@@ -58,6 +59,9 @@ const userUI=(()=>{
     $("#user-rows").innerHTML=rows.length?`<table><thead><tr><th>用户</th><th>角色</th><th>账号状态</th><th>个人文件</th><th>操作</th></tr></thead>
       <tbody>${rows.map(row).join("")}</tbody></table>`:'<div class="empty">没有符合条件的用户</div>';
   }
+  function eligible(a){
+    return a.role==="member" && !a.files_locked && ["active","pending"].includes(a.state);
+  }
   function row(a){
     const self=a.name===user.name;
     const button=(op,text,tone="")=>`<button data-op="${op}" class="${tone}" data-name="${esc(a.name)}">${text}</button>`;
@@ -71,6 +75,7 @@ const userUI=(()=>{
       <td data-title="账号状态"><span class="badge user-${group(a)}" title="${expired?"设置码有效期至 "+expired:""}"><i></i>${states[a.state]}</span></td>
       <td data-title="个人文件"><span class="binding ${a.files_locked?"locked":""}">${icon(a.files_locked?"lock":"folder",15)}${link}</span></td>
       <td><div class="row-ops">${button("edit","编辑")}
+        ${eligible(a)?button("provision","开通服务器"):""}
         ${self?button("change","修改密码"):`
           ${a.enabled?button("reset",a.state==="active"?"重置密码":a.state==="uninitialized"?"生成设置码":"重发设置码"):""}
           ${a.state==="active"?button("logout","强制退出"):""}
@@ -132,7 +137,7 @@ const userUI=(()=>{
         <option value="admin" ${item?.role==="admin"?"selected":""}>管理员</option>
       </select></label>
       <p class="hint">${self?"你不能修改自己的角色。":"管理员可以管理账号和主机维护状态，无法代替成员访问文件。"}</p>
-      ${item?"":'<p class="soft">创建后将显示一次性设置码，成员需在 24 小时内自行设置密码。</p>'}`,
+      ${item?"":'<p class="soft">创建后先领取平台设置码。若还要开通服务器，请使用小写字母开头的同名账号，下一步选择主机。</p>'}`,
       item?"保存修改":"创建并生成设置码",async data=>{
         if(self) data.role=user.role;
         const result=await api(item?"users/edit":"users/create",data);
@@ -153,7 +158,7 @@ const userUI=(()=>{
     const stop=op==="status" && item.enabled;
     const [title,text]={
       reset:[item.state==="active"?"重置密码":"生成设置码","旧密码和旧设置码将立即作废，所有会话会退出。新设置码有效期为 30 分钟。"],
-      status:stop?["停用账号","立即退出所有会话并作废未使用的设置码。保留账号资料和本人文件绑定。"]:["启用账号","已设密的用户可以使用原密码重新登录。未设密的账号需要重新领取设置码。"],
+      status:stop?["停用账号","立即退出所有平台会话并作废未使用的设置码。保留本人文件绑定。Linux 账号及 SSH 登录仍然有效。"]:["启用账号","已设密的用户可以使用原密码重新登录。未设密的账号需要重新领取设置码。"],
       logout:["强制退出","此账号的所有登录会话将立即失效。用户可以使用原密码重新登录。"]
     }[op];
     const warn=op==="reset" && (item.files_locked || item.connected.length)?
@@ -173,12 +178,91 @@ const userUI=(()=>{
       <label>一次性设置码<input class="setup-code" readonly value="${esc(result.code)}" autocomplete="off"></label>
       <div class="line code-footer"><small>有效期至 ${until}</small><button type="button" id="copy-code">${icon("copy",15)}复制设置码</button></div>
       <p class="soft">请通过私密渠道交给本人。成员在登录页选择「使用设置码」，输入账号和设置码后自行设密。</p>
-      <p class="hint">此码只显示一次。若丢失，请重新生成。</p>`,"完成");
+      <p class="hint">此码只显示一次。若丢失，请重新生成。</p>
+      ${created && eligible(result.user)?'<button type="button" class="outline next-host">已保存设置码，继续开通服务器</button>':""}`,"完成");
+    const next=el.querySelector(".next-host");
+    if(next) next.onclick=()=>provision(result.user);
     const copy=el.querySelector("#copy-code"), input=el.querySelector(".setup-code");
     input.onclick=()=>input.select();
     copy.onclick=async()=>{
       try{await navigator.clipboard.writeText(input.value);copy.textContent="已复制";}
       catch{input.select(); copy.textContent="已选中，请手动复制";}
+    };
+  }
+  function provision(item){
+    if(!/^[a-z][a-z0-9_-]{0,31}$/.test(item.name)){
+      dialog("无法开通服务器","<p>Linux 账号需与平台账号同名，以小写字母开头，只能包含小写字母、数字、下划线或短横线。</p>","知道了");
+      return;
+    }
+    const options=[2,3,4].map(id=>{
+      const h=hosts.find(host=>host.id===id);
+      const reason=h?.maintenance?"维护中":item.connected.includes(id)?"已有文件身份":"";
+      return `<option value="${id}" ${reason?"disabled":""}>${id} 号机${reason?" · "+reason:""}</option>`;
+    });
+    const el=dialog("开通服务器",`
+      <p class="confirm-user">${esc(item.label)} · ${esc(item.name)}</p>
+      <p class="hint">只新建同名 Linux 账号。每台主机独立生成 Ed25519 密钥，仅允许公钥登录。</p>
+      <label>目标主机<select name="id" ${demo?"":"required"}><option value="">请选择一台服务器</option>${options.join("")}</select></label>
+      ${demo?'<p class="soft">演示环境仅预览流程，不创建账号或生成密钥。</p>':`
+        <div class="soft" id="approve-help" hidden>在目标机管理员终端执行以下命令，将最后一项替换为平台在该机的连接账号。授权有效期 3 分钟。
+          <code class="host-command"></code></div>
+        ${field("目标机一次性授权码","approval","","required minlength=22 maxlength=22 autocomplete=off spellcheck=false")}
+        ${field("管理员平台密码","current","","type=password required maxlength=256 autocomplete=current-password")}`}
+      <p class="caution">将加入 docker 和 conda 组。Docker 组成员可获得主机 root 级权限。私钥无口令，持有文件即可登录。</p>
+      ${demo?"":'<label class="grant"><input type="checkbox" name="confirm" required>确认在所选主机创建账号并授予上述权限</label>'}`,
+      demo?"关闭预览":"确认开通",demo?null:async data=>{
+        const id=Number(data.id);
+        const button=el.querySelector("[type=submit]");
+        button.textContent="正在开通…";
+        try{
+          select.disabled=true;
+          const result=await api("provision",{id,name:item.name,current:data.current,approval:data.approval,confirm:data.confirm==="on"});
+          return ()=>deliver(item.name,id,result);
+        }catch(error){
+          if(error instanceof TypeError || error instanceof SyntaxError) throw Error("连接中断，开通结果未知。请先在目标机核实账号。");
+          throw error;
+        }finally{
+          el.querySelector("[name=current]").value="";
+          select.disabled=false;
+          button.textContent="确认开通";
+        }
+      });
+    if(demo) return;
+    const select=el.querySelector("select"), help=el.querySelector("#approve-help");
+    select.onchange=()=>{
+      el.querySelector("[name=approval]").value="";
+      el.querySelector("[name=confirm]").checked=false;
+      help.hidden=!select.value;
+      help.querySelector("code").textContent=`sudo /usr/bin/python3 -I -B -S /usr/local/libexec/labserver/issue.py approve ${select.value} ${item.name} 平台连接账号`;
+    };
+  }
+  function deliver(name,id,result){
+    const el=dialog("服务器账号已开通",`
+      <p class="confirm-user">${id} 号机 · ${esc(name)}</p>
+      <p class="hint">公钥和用户组检查通过，首次登录待验证。请与目标机终端核对指纹。</p>
+      <code class="host-command">${esc(result.fingerprint)}</code>
+      <button type="button" class="primary next-host" id="download-key">${icon("key",17)}下载 ${esc(result.filename)}</button>
+      <p class="soft">无口令 OpenSSH 私钥。请只通过安全渠道交给本人，确认接收后删除中转副本。</p>
+      <p class="caution">关闭后无法重新下载。请先确认文件已保存。</p>`,"完成");
+    const download=el.querySelector("#download-key");
+    const beforeClose=event=>{
+      if(!download.disabled && !confirm("尚未下载私钥。关闭后无法补领，确认放弃下载？")){
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    };
+    el.addEventListener("cancel",beforeClose,true);
+    el.addEventListener("submit",beforeClose,true);
+    el.querySelector("[data-dismiss]").addEventListener("click",beforeClose,true);
+    download.onclick=()=>{
+      const link=document.createElement("a");
+      link.href=URL.createObjectURL(new Blob([result.private_key],{type:"application/octet-stream"}));
+      link.download=result.filename;
+      link.click();
+      setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+      download.disabled=true;
+      download.textContent="已请求下载，请检查下载目录";
+      result.private_key="";
     };
   }
   function password(setup){

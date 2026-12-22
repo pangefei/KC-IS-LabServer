@@ -31,7 +31,7 @@
 .badge.user-disabled{color:#6f757d;background:#eef0f3}
 .binding{gap:6px;color:#5b707b}
 .binding.locked{color:#ae571a}
-.row-ops{justify-content:flex-end;gap:16px}
+.row-ops{justify-content:flex-end;gap:4px 14px;flex-wrap:wrap}
 .row-ops button,.code-footer button{font-size:13px;font-weight:550;color:var(--teal);padding:6px 0}
 .row-ops .danger{color:#b64c3a}
 .row-ops button:hover{text-decoration:underline}
@@ -53,6 +53,17 @@
 .dialog-actions{margin-top:22px;gap:10px;justify-content:flex-end}
 .dialog-error:not(:empty){color:#b43a27;margin-top:12px;font-size:13px}
 .primary.destructive{background:#b34433}
+.user-form .next-host{width:100%;margin-top:16px;white-space:normal;height:auto;min-height:42px;overflow-wrap:anywhere}
+.user-form .host-command{display:block;overflow-wrap:anywhere;font-size:13px;line-height:1.6;background:#f3f7f8;color:#234451;padding:10px 12px;margin-top:9px;border-radius:8px;user-select:all}
+.user-form>.host-command{font-size:12px}
+.user-form .grant{display:flex;align-items:center;gap:9px;cursor:pointer}
+.user-form .grant input{flex:none;width:16px;height:16px;margin:0;accent-color:var(--teal)}
+.user-form .primary:disabled{opacity:.65;cursor:default}
+@media(max-width:570px){
+  .user-form:has(#approve-help) label{margin-top:10px}
+  .user-form:has(#approve-help) .dialog-actions{margin-top:14px}
+  .user-form:has(#approve-help) .soft,.user-form:has(#approve-help) .caution{margin-top:10px;padding:9px 10px}
+}
 @media(min-width:1041px) and (max-width:1199px){
   .profile{gap:2px}
 }

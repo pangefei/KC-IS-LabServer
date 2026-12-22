@@ -18,6 +18,7 @@ from users import Accounts, Problem, check_fields, check_password
 import demo
 from files import FileAccessError, list_directory
 from metrics import Monitor
+from provision import provision, check_request
 
 WEB = Path(__file__).parent / "static"
 ASSETS = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css"),
@@ -43,7 +44,8 @@ class Lab:
         else:
             config = json.loads((directory / "labserver.local.json").read_text())
             self.accounts = Accounts(directory, config["users"])
-            self.ids = {h["id"] for h in config["hosts"]}
+            self.aliases = {h["id"]: h.get("alias") for h in config["hosts"]}
+            self.ids = set(self.aliases)
             self.monitor = Monitor(config["hosts"], self.ssh)
             self.state = directory / "maintenance.local.json"
             if self.state.exists():
@@ -120,6 +122,30 @@ class Lab:
             for h in hosts:
                 h["maintenance"] = h["id"] in self.maintenance
         return dict(hosts=hosts, interval=self.monitor.interval, now=int(time.time()))
+
+    def provision_user(self, token, data):
+        with self.lock:
+            actor = self.user(token)
+            if not actor:
+                raise Problem(401, "登录已过期，请重新登录")
+            if self.who(actor)["role"] != "admin":
+                raise Problem(403, "需要管理员权限")
+            if self.demo:
+                raise Problem(403, "模拟环境不会创建 Linux 账号或签发密钥")
+            host = self.target(data)
+            name = check_request(self, data, host)
+            if not self.verify(actor, data["current"]):
+                raise Problem(403, "管理员平台密码不正确")
+        # SSH 期间继续服务其他用户。撤权后不能交付私钥。
+        result = provision(self.aliases[host], self.ssh, host, name, data["approval"])
+        with self.lock:
+            if self.user(token) != actor or self.who(actor)["role"] != "admin":
+                raise Problem(403, "管理员会话已失效，未交付私钥，请在目标机核查账号")
+            try:
+                check_request(self, data, host)
+            except Problem:
+                raise Problem(409, "账号或主机状态已变化，未交付私钥，请在目标机核查账号") from None
+        return result
 
     def target(self, data):
         host = data.get("id")
@@ -223,6 +249,8 @@ class Handler(BaseHTTPRequestHandler):
             with lab.lock:
                 lab.sessions.pop(token, None)
             return self.reply({"ok": True}, cookie="")
+        if post and route == "/api/provision":
+            return self.reply(lab.provision_user(token, data))
         # 认证、权限检查和账号变更在同一锁内，避免设置码重复消费或并发降级。
         changing = post and route.startswith(("/api/users/", "/api/password/"))
         lock = account_write(lab.accounts.directory) if changing else nullcontext()

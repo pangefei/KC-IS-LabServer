@@ -134,7 +134,7 @@ async function refresh(manual=false){
   let delay=interval*1000;
   try{
     if(page==="users"){
-      $("#sync-text").textContent="仅管理平台账号";
+      $("#sync-text").textContent="平台账号与服务器开通";
       $("#alert").textContent="";
       await userUI.load(manual);
       return;
