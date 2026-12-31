@@ -64,7 +64,7 @@ nav button:hover,.exit:hover{background:#ffffff10;color:white}
 .exit{padding:7px;color:#a2b8bf;margin-left:auto;border-radius:8px}
 .workspace{margin-left:var(--side);padding:30px clamp(24px,2.7vw,50px) 42px}
 .frame{max-width:1550px;margin:auto}
-header,.line,.sync,.metric,.tools,.tools>div,.badge,.host-head,.cpu-label,.drive-title,.disk,.sample,.host-note,.vram,.load,.notice,.note,.setting,.location,.file-options,.file-tabs,.crumbs,.hidden-toggle,.filename{display:flex;align-items:center}
+header,.line,.sync,.metric,.tools,.tools>div,.badge,.host-head,.cpu-label,.drive-title,.disk,.sample,.host-note,.vram,.load,.notice,.note,.location,.file-options,.file-tabs,.crumbs,.hidden-toggle,.filename{display:flex;align-items:center}
 header,.tools,.line,.drive-title,.file-options{justify-content:space-between}
 header{margin-bottom:25px}
 header h1{font-size:26px;font-weight:680;letter-spacing:-.75px}
@@ -154,12 +154,6 @@ td strong{color:var(--teal)}
 tr.ineligible td,tr.ineligible strong{color:#83929c}
 tbody tr:hover{background:#f7fafb}
 .notice{background:#e8f5f3;color:#206d64;gap:10px}
-.management{display:grid;gap:14px}
-.setting{padding:22px 24px;gap:28px}
-.setting .host-head{padding:0;min-width:200px}
-.detail{display:grid;gap:4px}
-.detail span,.diagnosis{color:var(--muted);font-size:13px}
-.diagnosis{margin-left:auto}
 .file-tabs{gap:6px;flex-wrap:wrap;margin-bottom:16px}
 .file-tabs button{height:40px;padding:0 18px;border-radius:9px;color:#5b727b}
 .file-tabs button[aria-pressed=true]{box-shadow:none;background:#dcf3ee}
@@ -248,10 +242,6 @@ bdi{overflow-wrap:anywhere}
   .stat-icon{width:42px;height:42px}
   .metric:nth-child(3):before{display:none}
   .tools{align-items:flex-start;flex-direction:column}
-  .setting{gap:14px;flex-wrap:wrap}
-  .setting .host-head{min-width:180px}
-  .diagnosis{order:4;margin-left:0;width:100%}
-  .setting button{margin-left:auto}
 }
 @media(max-width:720px){
   .login{display:block;background:white}
@@ -291,9 +281,6 @@ bdi{overflow-wrap:anywhere}
   .location,.crumbs,.file-options{padding-left:13px;padding-right:13px}
   .file-options .field{max-width:58%}
   td,th{padding:13px}
-  .setting{padding:17px}
-  .setting .detail{width:100%;order:3}
-  .setting .host-head{min-width:0}
 }
 @media(max-width:420px){
   .metric{padding:0 10px;gap:7px}

@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import sqlite3
 import subprocess
 import threading
 import time
@@ -21,19 +22,22 @@ def sample(host, ssh_config):
                                   stderr=subprocess.DEVNULL)
     data = json.loads(raw)
     # 主机编号和名称始终取自本地清单。
-    return {k: data[k] for k in ("cpu", "memory", "gpus", "disks", "error")}
+    result = {k: data[k] for k in ("cpu", "memory", "gpus", "disks", "error")}
+    result["disk_issues"] = data.get("disk_issues", [])
+    return result
 
 
 class Monitor:
-    def __init__(self, hosts, ssh_config, interval=60):
+    def __init__(self, hosts, ssh_config, interval=60, history=None):
         self.hosts = hosts
         self.ssh_config = ssh_config
         self.interval = interval
+        self.history = history
         self._lock = threading.Lock()
         self._next = {}
         self._cache = {
             h["id"]: dict(id=h["id"], name=h["name"], status="loading", sampled_at=None,
-                          cpu=None, memory=None, gpus=[], disks=[], error=None)
+                          cpu=None, memory=None, gpus=[], disks=[], disk_issues=[], error=None)
             for h in hosts
         }
 
@@ -66,6 +70,14 @@ class Monitor:
             reading = {"error": "SSH 连接失败" if exc.returncode == 255 else "采集执行失败"}
         except (OSError, ValueError, KeyError, TypeError):
             reading = {"error": "采集结果不可用"}
+        # 只存这一轮实际读到的分区。写入失败时仍交付本次实时读数。
+        if self.history and reading.get("disks"):
+            try:
+                reading["baselines"] = self.history.record(key, reading["sampled_at"], reading["disks"])
+                reading["history_error"] = False
+            except (sqlite3.Error, OSError):
+                reading["history_error"] = True
+                reading["baselines"] = {}
         with self._lock:
             cached = self._cache[key]
             if "sampled_at" not in reading:

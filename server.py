@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import secrets
 import socket
+import sqlite3
 import threading
 import time
 from urllib.parse import urlsplit
@@ -17,11 +18,13 @@ from account import PRIVATE, account_write, password_record
 from users import Accounts, Problem, check_fields, check_password
 import demo
 from files import FileAccessError, list_directory
+from history import StorageHistory
 from metrics import Monitor
 from provision import provision, check_request
 
 WEB = Path(__file__).parent / "static"
 ASSETS = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css"),
+          "/ops.js": ("ops.js", "text/javascript"), "/ops.css": ("ops.css", "text/css"),
           "/users.js": ("users.js", "text/javascript"), "/users.css": ("users.css", "text/css"),
           "/app.js": ("app.js", "text/javascript"), "/mark.svg": ("mark.svg", "image/svg+xml"),
           "/cluster.svg": ("cluster.svg", "image/svg+xml")}
@@ -35,21 +38,38 @@ class Lab:
         self.lock = threading.RLock()
         self.sessions = {}
         self.failures = {}
-        self.maintenance = set()
+        self._maintenance = {}
+        self.provisioning = set()
         self.ssh = directory / "ssh_config"
         if simulated:
             self.accounts = Accounts(None, demo.USERS)
             self.monitor = demo.DemoMonitor()
-            self.ids = {2, 3, 4}
+            self.mounts = {k: {d[0] for d in volumes} for k, volumes in demo.VOLUMES.items()}
+            self.host_names = {2: "二号机", 3: "三号机", 4: "四号机"}
         else:
             config = json.loads((directory / "labserver.local.json").read_text())
             self.accounts = Accounts(directory, config["users"])
+            for host in config["hosts"]:
+                host.setdefault("name", f'{host["id"]} 号机')
             self.aliases = {h["id"]: h.get("alias") for h in config["hosts"]}
-            self.ids = set(self.aliases)
-            self.monitor = Monitor(config["hosts"], self.ssh)
+            self.host_names = {h["id"]: h["name"] for h in config["hosts"]}
+            self.mounts = {h["id"]: set(h.get("mounts", [])) for h in config["hosts"]}
+            self.history = StorageHistory(directory / "storage.local.sqlite3")
+            self.monitor = Monitor(config["hosts"], self.ssh, history=self.history)
             self.state = directory / "maintenance.local.json"
             if self.state.exists():
-                self.maintenance = set(json.loads(self.state.read_text()))
+                saved = json.loads(self.state.read_text())
+                if isinstance(saved, list):  # 旧版仅保存手动维护的主机编号。
+                    saved = {key: {"reason": "", "until": None} for key in saved}
+                self._maintenance = {int(key): value for key, value in saved.items()}
+        self.ids = set(self.host_names)
+
+    @property
+    def maintenance(self):
+        # 读取时统一判定到期。无须后台计时器，下次修改时一并清理过期记录。
+        now = time.time()
+        return {key: item for key, item in self._maintenance.items()
+                if item["until"] is None or item["until"] > now}
 
     def verify(self, name, value, setup=False):
         now = time.monotonic()
@@ -110,18 +130,49 @@ class Lab:
         if self.who(actor)["role"] != "admin":
             raise Problem(403, "需要管理员权限")
         if not action:
-            return {"users": [self.who(n) for n in sorted(self.accounts.names)]}
+            active = self.maintenance
+            targets = [dict(id=key, name=self.host_names[key], maintenance=key in active)
+                       for key in (2, 3, 4) if key in self.ids]
+            return {"users": [self.who(n) for n in sorted(self.accounts.names)], "targets": targets}
         result, revoke = self.accounts.manage(actor, action, data)
         if revoke:
             self.revoke(data["name"])
         return result
 
-    def hosts(self):
+    def hosts(self, actor=None):
         hosts = self.monitor.snapshot()
         with self.lock:
+            admin = actor and self.who(actor)["role"] == "admin"
+            active = self.maintenance
             for h in hosts:
-                h["maintenance"] = h["id"] in self.maintenance
+                if not admin:
+                    h.pop("baselines", None)
+                    h.pop("history_error", None)
+                elif not h["disks"] and not h.get("disk_issues"):
+                    # 服务重启后首次采样可能失败，仍可按配置的挂载点查看历史。
+                    reason = h.get("error") or ("正在采样" if h["status"] == "loading" else "暂无读数")
+                    h["disk_issues"] = [{"path": path, "reason": reason}
+                                        for path in sorted(self.mounts.get(h["id"], ()))]
+                item = active.get(h["id"])
+                h["maintenance"] = item is not None
+                h["maintenance_reason"] = item["reason"] if item else ""
+                h["maintenance_until"] = item["until"] if item else None
         return dict(hosts=hosts, interval=self.monitor.interval, now=int(time.time()))
+
+    def storage_history(self, actor, data):
+        if self.who(actor)["role"] != "admin":
+            raise Problem(403, "需要管理员权限")
+        check_fields(data, ["id", "path"])
+        host, path = self.target(data), data["path"]
+        if not isinstance(path, str) or path not in self.mounts[host]:
+            raise Problem(400, "只能查看此主机已配置的挂载点")
+        now = int(time.time())
+        try:
+            samples = (demo.storage_series(host, path, now) if self.demo
+                       else self.history.series(host, path, now))
+        except (sqlite3.Error, OSError):
+            raise Problem(503, "暂时无法读取本地容量历史，实时采样仍可使用") from None
+        return {"samples": samples, "now": now}
 
     def provision_user(self, token, data):
         with self.lock:
@@ -134,18 +185,25 @@ class Lab:
                 raise Problem(403, "模拟环境不会创建 Linux 账号或签发密钥")
             host = self.target(data)
             name = check_request(self, data, host)
+            if host in self.provisioning:
+                raise Problem(409, "该主机正在开通账号，请稍后重试")
             if not self.verify(actor, data["current"]):
                 raise Problem(403, "管理员平台密码不正确")
-        # SSH 期间继续服务其他用户。撤权后不能交付私钥。
-        result = provision(self.aliases[host], self.ssh, host, name, data["approval"])
-        with self.lock:
-            if self.user(token) != actor or self.who(actor)["role"] != "admin":
-                raise Problem(403, "管理员会话已失效，未交付私钥，请在目标机核查账号")
-            try:
-                check_request(self, data, host)
-            except Problem:
-                raise Problem(409, "账号或主机状态已变化，未交付私钥，请在目标机核查账号") from None
-        return result
+            self.provisioning.add(host)
+        try:
+            # SSH 期间不持有全局锁，只阻止同机再次开通或进入维护。
+            result = provision(self.aliases[host], self.ssh, host, name, data["approval"])
+            with self.lock:
+                if self.user(token) != actor or self.who(actor)["role"] != "admin":
+                    raise Problem(403, "管理员会话已失效，未交付私钥，请在目标机核查账号")
+                try:
+                    check_request(self, data, host)
+                except Problem:
+                    raise Problem(409, "账号或主机状态已变化，未交付私钥，请在目标机核查账号") from None
+            return result
+        finally:
+            with self.lock:
+                self.provisioning.remove(host)
 
     def target(self, data):
         host = data.get("id")
@@ -157,18 +215,29 @@ class Lab:
         host = self.target(data)
         if self.who(name)["role"] != "admin":
             raise Problem(403, "需要管理员权限")
-        if set(data) != {"id", "enabled"} or type(data["enabled"]) is not bool:
+        enabled = data.get("enabled")
+        if type(enabled) is not bool:
             raise Problem(400, "无效的维护设置")
-        updated = self.maintenance.copy()
-        if data["enabled"]:
-            updated.add(host)
+        check_fields(data, ["id", "enabled"], ["reason", "minutes"] if enabled else [])
+        updated = self.maintenance
+        if enabled:
+            if host in self.provisioning:
+                raise Problem(409, "该主机正在开通账号，完成后才能进入维护")
+            reason = data.get("reason", "")
+            if not isinstance(reason, str) or len(reason.strip()) > 80 or not reason.strip().isprintable():
+                raise Problem(400, "维护原因须为单行可显示文字，最多 80 个字符")
+            minutes = data.get("minutes", 0)
+            if type(minutes) is not int or minutes not in (0, 60, 240, 1440):
+                raise Problem(400, "请选择手动结束或维护 1、4、24 小时")
+            until = int(time.time()) + minutes * 60 if minutes else None
+            updated[host] = {"reason": reason.strip(), "until": until}
         else:
-            updated.discard(host)
-        if not self.demo:
+            updated.pop(host, None)
+        if not self.demo and updated != self._maintenance:
             temp = self.state.with_suffix(".tmp")
-            temp.write_text(json.dumps(sorted(updated)))
+            temp.write_text(json.dumps(updated, ensure_ascii=False))
             temp.replace(self.state)
-        self.maintenance = updated
+        self._maintenance = updated
         return {"ok": True}
 
     def file_identity(self, name, data):
@@ -271,6 +340,8 @@ class Handler(BaseHTTPRequestHandler):
                 result = lab.manage_users(name, route.removeprefix("/api/users/"), data)
             elif post and route == "/api/maintenance":
                 result = lab.mark_maintenance(name, data)
+            elif post and route == "/api/storage/history":
+                result = lab.storage_history(name, data)
             elif post and route == "/api/files":
                 binding = lab.file_identity(name, data)
                 result = None
@@ -279,7 +350,7 @@ class Handler(BaseHTTPRequestHandler):
         if result is not None:
             return self.reply(result, cookie="" if route == "/api/password/change" else None)
         if not post and route == "/api/hosts":
-            return self.reply(lab.hosts())
+            return self.reply(lab.hosts(name))
         if binding is not None:
             # SFTP 期间不阻塞其他用户。响应前再检查，防止返回已撤销会话的目录。
             if lab.demo:

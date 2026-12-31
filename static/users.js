@@ -189,15 +189,21 @@ const userUI=(()=>{
       catch{input.select(); copy.textContent="已选中，请手动复制";}
     };
   }
-  function provision(item){
+  async function provision(item){
     if(!/^[a-z][a-z0-9_-]{0,31}$/.test(item.name)){
       dialog("无法开通服务器","<p>Linux 账号需与平台账号同名，以小写字母开头，只能包含小写字母、数字、下划线或短横线。</p>","知道了");
       return;
     }
-    const options=[2,3,4].map(id=>{
-      const h=hosts.find(host=>host.id===id);
-      const reason=h?.maintenance?"维护中":item.connected.includes(id)?"已有文件身份":"";
-      return `<option value="${id}" ${reason?"disabled":""}>${id} 号机${reason?" · "+reason:""}</option>`;
+    const currentDialog=$("#user-dialog"), version=generation;
+    let info;
+    try{info=await api("users");}
+    catch(error){toast(error.message);return;}
+    if(page!=="users" || version!==generation || currentDialog!==$("#user-dialog")) return;
+    item=info.users.find(account=>account.name===item.name);
+    if(!item || !eligible(item)){toast("账号状态已变化，请刷新后核实");return;}
+    const options=info.targets.map(({id,name,maintenance})=>{
+      const reason=maintenance?"维护中":item.connected.includes(id)?"已有文件身份":"";
+      return `<option value="${id}" ${reason?"disabled":""}>${esc(name)}${reason?" · "+reason:""}</option>`;
     });
     const el=dialog("开通服务器",`
       <p class="confirm-user">${esc(item.label)} · ${esc(item.name)}</p>

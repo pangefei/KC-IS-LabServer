@@ -14,7 +14,13 @@
 
 本地模式仅在绑定账号与服务进程身份一致时运行 `sftp-server -R`，只能验证本地只读目录查询。远端模式使用个人绑定通过 SSH 启动 SFTP 子系统，应用只发送查询所需的协议请求。远端账号原有权限不变。
 
-管理员可设置维护标记，仅影响平台展示与筛选。真实配置、账号绑定和维护状态保存在源码仓库外。[模拟模式](demo.py) 使用独立的账号、指标和目录数据，不连接真实主机。
+真实配置、账号绑定、容量历史和维护状态保存在源码仓库外。[模拟模式](demo.py) 使用独立的账号、指标和目录数据，不连接真实主机。
+
+## 存储巡检与维护
+
+- **采集**　借鉴 [Prometheus node_exporter 的文件系统采集](https://github.com/prometheus/node_exporter/blob/master/collector/filesystem_linux.go)，从同一次 `statvfs` 读取普通用户可用空间、inode 数量及使用率。逐项记录未挂载、重复设备和读数异常。只查询管理员已配置的挂载点。
+- **历史**　参考 [Beszel](https://github.com/henrygd/beszel) 的历史视图，复用原有按需采样。[history.py](history.py) 通过本机 SQLite 按主机编号、挂载路径和 5 分钟时间段记录最后一次成功读取的时间、总量和余量。失联时保留旧快照供查看，禁止用它生成新记录或容量提醒。管理员通过 `POST /api/storage/history` 查询已配置路径的历史，不向目标机发送请求。图表留出采样空档，不预测耗尽时间。
+- **维护**　参考 [Uptime Kuma 的维护说明和时间窗口](https://github.com/louislam/uptime-kuma/wiki/Maintenance)。服务端按当前时间核验维护是否生效，资源筛选、目标选择和开通接口沿用同一状态。开通进行中禁止对同机开始维护，防止建号后无法交付唯一私钥。维护标记不会暂停监控或停止实验。
 
 ## 平台用户与文件授权
 

@@ -3,6 +3,7 @@ import subprocess
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import metrics
@@ -21,6 +22,44 @@ def reading():
 
 
 class ProbeTests(unittest.TestCase):
+    @patch("probe.os")
+    def test_inode_usage_and_unprivileged_availability(self, system):
+        fs = SimpleNamespace(f_frsize=2**30, f_blocks=20, f_bfree=8, f_bavail=4,
+                             f_files=300, f_ffree=100, f_favail=85)
+        system.statvfs.return_value = fs
+        self.assertEqual(probe.disks(["/"]), [{
+            "path": "/", "total": 20, "free": 4, "usage": 75,
+            "inode_usage": 67, "inodes_free": 85,
+        }])
+        system.statvfs.assert_called_once_with("/")
+        for total, free, usage, available in ((300, 0, 100, 0), (300, 300, 0, 300),
+                                               (0, 0, None, None), (3, 4, None, None)):
+            fs.f_files, fs.f_ffree, fs.f_favail = total, free, free
+            disk, = probe.disks(["/"])
+            self.assertEqual((disk["inode_usage"], disk["inodes_free"]), (usage, available))
+
+    @patch("probe.time.sleep")
+    @patch("probe.gpus", return_value=[{"index": 0, "free": 12000}])
+    @patch("probe.os")
+    def test_mount_failures_are_isolated_and_explained(self, system, gpus, _sleep):
+        system.path.ismount.side_effect = lambda path: path != "/absent"
+        system.stat.side_effect = [SimpleNamespace(st_dev=n) for n in (1, 1, 2, 3)]
+        system.statvfs.side_effect = [
+            SimpleNamespace(f_frsize=4096, f_blocks=100, f_bfree=20, f_bavail=18,
+                            f_files=0, f_ffree=0, f_favail=0),
+            PermissionError("private detail"), SimpleNamespace(f_frsize=4096, f_blocks=0),
+        ]
+        result = probe.collect(["/", "/alias", "/absent", "/private", "/bad"])
+        self.assertEqual([d["path"] for d in result["disks"]], ["/"])
+        issues = {item["path"]: item["reason"] for item in result["disk_issues"]}
+        self.assertEqual(set(issues), {"/alias", "/absent", "/private", "/bad"})
+        for path, reason in zip(("/alias", "/absent", "/private", "/bad"), ("重复", "挂载", "读取", "计数")):
+            self.assertIn(reason, issues[path])
+        self.assertNotIn("private detail", str(issues))
+        self.assertEqual(system.statvfs.call_count, 3)
+        self.assertIn("挂载", result["error"])
+        self.assertEqual(result["gpus"], gpus.return_value)
+
     @patch("probe.time.sleep")
     @patch("probe.subprocess.check_output")
     def test_unknown_gpu_is_not_idle(self, command, _sleep):

@@ -91,7 +91,15 @@ function offlineSession(fixture) {
       return {ok:true};
     }
     check(current, "请先登录");
-    if (route==="hosts") return {hosts:fixture.hosts,interval:60,now:now()};
+    for (const h of fixture.hosts) {
+      if(h.maintenance_until && h.maintenance_until<=now()){
+        h.maintenance=false; h.maintenance_until=null; h.maintenance_reason="";
+      }
+      for(const point of Object.values(h.baselines)) point[0]+=now()-h.sampled_at;
+      h.sampled_at=now();
+    }
+    if (route==="hosts") return {hosts:fixture.hosts.map(({baselines,...h})=>
+      current.role==="admin"?{...h,baselines}:h),interval:60,now:now()};
     if (route==="files") {
       check(!current.files_locked, "密码重置后需重新核验身份以恢复文件访问");
       check(current.connected.includes(data.id), "尚未关联这台主机的个人账号");
@@ -100,13 +108,22 @@ function offlineSession(fixture) {
       return tree[path];
     }
     check(current.role==="admin", "仅管理员可执行此操作");
+    if (route==="storage/history"){
+      const series=fixture.history[data.id]?.[data.path];
+      check(Array.isArray(series), "挂载点未配置");
+      const stamp=now();
+      return {now:stamp,samples:series.map(([t,f,total])=>[stamp+t,f,total])};
+    }
     if (route==="maintenance") {
       const host = fixture.hosts.find(h=>h.id===data.id);
       check(host && typeof data.enabled==="boolean", "维护设置无效");
       host.maintenance = data.enabled;
+      host.maintenance_reason = data.enabled ? (data.reason || "") : "";
+      host.maintenance_until = data.enabled && data.minutes ? now()+data.minutes*60 : null;
       return {ok:true};
     }
-    if (route==="users") return {users:[...rows.keys()].sort().map(k=>view(rows.get(k)))};
+    if (route==="users") return {users:[...rows.keys()].sort().map(k=>view(rows.get(k))),
+      targets:fixture.hosts.map(({id,name,maintenance})=>({id,name,maintenance}))};
     if (route==="users/create" || route==="users/edit") {
       only("name","label","email","role");
       const {name,role=target?.role ?? "member",email:address=""} = data;
@@ -153,12 +170,14 @@ def build_html():
                        connected=list(map(int, u["bindings"])))
                   for name, u in demo.USERS.items()],
         "hosts": demo.DemoMonitor().snapshot(),
+        "history": {num: {d[0]: demo.storage_series(num, d[0], 0) for d in disks}
+                    for num, disks in demo.VOLUMES.items()},
         "files": {name: directories(name) for name in demo.USERS},
     }
     data = json.dumps(fixtures).replace("<", "\\u003c")
     script = '"use strict";\n' + OFFLINE_API + f"const offlineApi=offlineSession({data});\n"
     html = (WEB / "index.html").read_text()
-    for module in ("users", "app"):
+    for module in ("ops", "users", "app"):
         html = html.replace(f'<link rel="stylesheet" href="/{module}.css">',
                             "<style>" + (WEB / f"{module}.css").read_text() + "</style>")
         html = html.replace(f'<script defer src="/{module}.js"></script>', "")

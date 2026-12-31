@@ -45,7 +45,7 @@ const current = h => h.status==="online" && !h.maintenance;
 const model = s => s.replace(/^NVIDIA (GeForce )?/,"");
 const active = (h,g,limit) => current(h) && Number.isFinite(g.free) && g.free >= limit*1024;
 const bar = (amount, color="") => `<div class="bar ${color}"><i style="width:${Math.max(0,Math.min(100,Number(amount)||0))}%"></i></div>`;
-let user, demo, hosts=[], page="overview", minimum=0, layout="grid", timer, notifyTimer, generation=0;
+let user, demo, hosts=[], page="overview", minimum=0, layout="grid", timer, expiryTimer, notifyTimer, generation=0;
 let selected=2, listing=null, fileSeq=0, showHidden=false, interval=60, fetchSeq=0;
 function toast(message) {
   const t=$("#toast"); t.textContent=message; t.hidden=false;
@@ -53,7 +53,7 @@ function toast(message) {
 }
 async function api(route,data) {
   const requestGeneration=generation;
-  const response=await fetch("/api/"+route,data===undefined ? {} : {
+  const response=await fetch("/api/"+route,data===undefined ? {signal:AbortSignal.timeout(12000)} : {
     method:"POST", headers:{"Content-Type":"application/json","X-LabServer":"1"},body:JSON.stringify(data)
   });
   const result=await response.json();
@@ -64,7 +64,8 @@ async function api(route,data) {
   return result;
 }
 function loginScreen() {
-  clearTimeout(timer); generation++; fetchSeq++; fileSeq++;
+  clearTimeout(timer); clearTimeout(expiryTimer); generation++; fetchSeq++; fileSeq++;
+  ops.clear();
   userUI.clear();
   user=null; listing=null; hosts=[]; page="overview"; selected=2; minimum=0; showHidden=false; layout="grid";
   root.innerHTML=`<main class="login">
@@ -111,6 +112,7 @@ function shell(){
 function navigate(next){
   if (!canVisit(next)) return;
   const previous=page;
+  if(previous==="manage") ops.clear();
   page=next; fileSeq++; listing=null;
   document.querySelectorAll("[data-nav]").forEach(b=>b.classList.toggle("selected",b.dataset.nav===page));
   $("#heading").textContent=pages[page][0]; document.title=pages[page][0]+" · LabServer";
@@ -121,7 +123,7 @@ function render(){
   if(page==="users") return userUI.page();
   if (!hosts.length) { $("#content").innerHTML='<div class="panel empty">正在读取服务器状态…</div>'; return; }
   if(page==="files") return filesPage();
-  if(page==="manage") return manage();
+  if(page==="manage") return ops.render();
   overview();
 }
 async function refresh(manual=false){
@@ -139,13 +141,20 @@ async function refresh(manual=false){
       await userUI.load(manual);
       return;
     }
+    const requestedAt=Date.now();
     const result=await api("hosts");
     if(seq!==fetchSeq || !user) return;
     const empty=!hosts.length;
     hosts=result.hosts; interval=result.interval;
     const pending=hosts.some(h=>h.refresh_in===null);
     const remaining=Math.min(...hosts.map(h=>h.refresh_in ?? interval));
-    delay=pending?1500:Math.max(1,remaining)*1000+150;
+    const maintenanceLeft=hosts.filter(h=>h.maintenance_until).map(h=>h.maintenance_until-result.now);
+    delay=pending?1500:Math.max(1,Math.min(remaining,...maintenanceLeft))*1000+150;
+    for(const h of hosts){
+      const seconds=Math.min(h.refresh_in ?? interval,interval-Math.max(0,result.now-h.sampled_at));
+      h.expires=requestedAt+Math.max(0,seconds)*1000;
+    }
+    expireSamples(false);
     $("#alert").textContent="";
     $("#sync-text").innerHTML=`<i class="live"></i>${pending?"正在采样…":("每 "+interval+" 秒更新")}`;
     if(empty || page!=="files"){
@@ -160,11 +169,26 @@ async function refresh(manual=false){
     if(page!=="files" && page!=="users") render();
     delay=15000;
   } finally{
-    btn.disabled=false;
+    if(seq===fetchSeq) btn.disabled=false;
     if(user && seq===fetchSeq) timer=setTimeout(refresh,delay);
   }
 }
-document.addEventListener("visibilitychange",()=>{if(!document.hidden && user) refresh();});
+// 即使请求挂起或从后台恢复，按各主机剩余采样时间逐台停止推荐。
+function expireSamples(redraw=true){
+  clearTimeout(expiryTimer);
+  const now=Date.now();
+  let next=Infinity, changed=false;
+  for(const h of hosts){
+    if(!["online","partial"].includes(h.status)) continue;
+    if(h.expires<=now){h.status="stale"; changed=true;}
+    else next=Math.min(next,h.expires-now);
+  }
+  if(Number.isFinite(next)) expiryTimer=setTimeout(expireSamples,next);
+  if(!changed || !redraw) return;
+  if(page==="overview" && $("#cards")) updateCards();
+  if(page==="manage") ops.render();
+}
+document.addEventListener("visibilitychange",()=>{if(!document.hidden && user){expireSamples();refresh();}});
 function status(h){
   const state=h.maintenance?"maintenance":h.status;
   const names={online:"在线",offline:"离线",loading:"采集中",partial:"部分缺失",stale:"已过期",maintenance:"维护中"};
@@ -177,11 +201,11 @@ function hostHeader(h,files=true){
     </div>`;
 }
 function hostNote(h){
-  const reason=h.maintenance?"维护期间不参与显卡筛选":h.error || (h.status==="stale"?"正在更新，上次数据已过期":"");
+  const reason=[h.maintenance && ops.maintenanceNote(h),h.error || (h.status==="stale"?"上次数据已过期":"")].filter(Boolean).join(" · ");
   return reason?`<div class="host-note">${icon("info",15)}${esc(reason)}</div>`:"";
 }
 function overview(){
-  $("#content").innerHTML=`<section class="panel summary" id="summary"></section>
+  $("#content").innerHTML=`<section class="panel summary" id="summary"></section><div id="storage-hint"></div>
   <section class="tools">
     <div><h2>GPU 资源</h2><span id="matches"></span></div>
     <div class="filters"><span>单卡可用显存</span>
@@ -202,6 +226,7 @@ function metric(iconName,tone,title,value,unit,sub=""){
     <div><span class="stat-label">${title}</span><div class="stat-value">${value}<span>${unit}</span></div>${sub}</div></div>`;
 }
 function updateCards(){
+  $("#storage-hint").innerHTML=user.role==="admin"?ops.overviewHint():"";
   const all=hosts.flatMap(h=>h.gpus.map(g=>({h,g})));
   const valid=all.filter(({h,g})=>active(h,g,0));
   const matches=valid.filter(({g})=>g.free>=minimum*1024);
@@ -239,9 +264,9 @@ function machine(h){
         <div><div class="line" title="已用 / 总量，单位 GiB"><span>内存</span><strong>${fmt(mem.used,0)} / ${fmt(mem.total,0)} GiB</strong></div>${bar(mem.used/mem.total*100,"cool")}</div>
       </div>
       <div class="drive-title">存储空间<span>可用 / 总量　已用率</span></div>
-      ${h.disks.map(d=>`<div class="disk ${d.usage>=90?"warning":""}" title="已用 ${pct(d.usage)}">
-        ${icon("disk",15)}<span>${esc(d.path)}</span><div>${fmt(d.free,0)} / ${fmt(d.total,0)} GiB</div><strong>${pct(d.usage)}</strong>
-      </div>`).join("")}</section>`:""}
+      ${h.disks.map(d=>`<div class="disk ${!["stale","offline"].includes(h.status)&&ops.pressure(d)>=90?"warning":""}" title="已用 ${pct(d.usage)} · inode ${pct(d.inode_usage)}">
+        ${icon("disk",15)}<span>${esc(d.path)}</span><div>${fmt(d.free,d.free<10?2:0)} / ${fmt(d.total,0)} GiB</div><strong>${pct(d.usage)}</strong>
+      </div>${!["stale","offline"].includes(h.status)&&ops.inodeWarning(d)?`<div class="inode-note">${ops.inodeWarning(d)}，可能影响新建文件</div>`:""}`).join("")}</section>`:""}
     <div class="sample">${icon("clock",14)}${clock(h.sampled_at)}${h.sampled_at?" 采样":""}<span>${h.gpus.length?"驱动 "+esc(h.gpus[0].driver):""}</span></div>
   </article>`;
 }
@@ -262,14 +287,6 @@ function compare(rows){
   <td><span class="gpu-id">GPU ${g.index}</span></td><td>${esc(model(g.name))}</td><td><strong>${gib(g.free)} GiB</strong></td>
   <td>${gib(g.total)} GiB</td><td class="${g.usage>=80?"busy":""}">${pct(g.usage)}</td>
   <td>${clock(h.sampled_at)}</td></tr>`).join("")}</tbody></table>`;
-}
-function manage(){
-  $("#content").innerHTML=`<div class="notice">${icon("info")}设置维护后，主机会从显卡候选中移除。标记只影响本平台的展示，不会停止任务或更改服务器。</div>
-  <div class="management">${hosts.map(h=>`<article class="panel setting">${hostHeader(h,false)}
-    <div class="detail"><b>${h.gpus.length} 张 GPU</b><span>上次采样　${clock(h.sampled_at)}</span></div>
-    <span class="diagnosis">${esc(h.error || (h.status==="online"?"采集正常":h.status==="loading"?"采集中":"等待更新"))}</span>
-    <button class="outline" data-maint="${h.id}">${h.maintenance?"结束维护":"标记维护"}</button>
-  </article>`).join("")}</div>`;
 }
 function filesPage(){
   $("#content").innerHTML=`<div class="file-tabs">${hosts.map(h=>`<button data-files="${h.id}" aria-pressed="${h.id===selected}">
@@ -363,13 +380,7 @@ root.addEventListener("click",async e=>{
     if("up" in d) loadDir(listing.path.slice(0,listing.path.lastIndexOf("/"))||"/");
     if("crumb" in d) loadDir(listing.path.split("/").slice(0,Number(d.crumb)+1).join("/")||"/");
     if("entry" in d) loadDir((listing.path==="/"?"":listing.path)+"/"+listing.entries[Number(d.entry)].name);
-    if(d.maint){
-      const h=hosts.find(h=>h.id===Number(d.maint));
-      if(!confirm(h.maintenance?"结束"+h.name+"的平台维护标记？":"将"+h.name+"标记为维护中？只影响平台展示和筛选。")) return;
-      button.disabled=true;
-      await api("maintenance",{id:h.id,enabled:!h.maintenance});
-      toast("维护状态已更新"); await refresh();
-    }
+    if(page==="manage") ops.click(button);
   }catch(err){button.disabled=false;toast(err.message);}
 });
 async function start(){
